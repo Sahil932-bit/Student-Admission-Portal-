@@ -1,17 +1,40 @@
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 import mysql.connector
+import os
 
 app = Flask(__name__)
-app.secret_key = 'your_secret_key_here'
 
-# MySQL database connection
+# ✅ Secret key (set SECRET_KEY in Render Environment)
+app.secret_key = os.environ.get("SECRET_KEY", "fallback_secret_key_change_me")
+
+
+# ✅ MySQL database connection (local + Render-ready)
 def get_db_connection():
+    # 1) Read from environment variables (Render / cloud)
+    host = os.environ.get("DB_HOST")
+    user = os.environ.get("DB_USER")
+    password = os.environ.get("DB_PASSWORD")
+    database = os.environ.get("DB_NAME")
+    port = int(os.environ.get("DB_PORT", 3306))
+
+    # 2) If env vars not set, fallback to local defaults (XAMPP/WAMP)
+    if not host:
+        host = "localhost"
+    if not user:
+        user = "root"
+    if password is None or password == "":
+        password = "Sahil@2005"   # ✅ local MySQL password
+    if not database:
+        database = "mydatabase"
+
     return mysql.connector.connect(
-        host="localhost",
-        user="root",
-        password="Sahil@2005",
-        database="mydatabase"
+        host=host,
+        user=user,
+        password=password,
+        database=database,
+        port=port
     )
+
 
 @app.route('/')
 def index():
@@ -22,11 +45,10 @@ def index():
 @app.route('/signup', methods=['GET', 'POST'])
 def signup():
     if request.method == 'POST':
-        username = request.form['username'].strip()
-        password = request.form['password']
-        confirm_password = request.form['confirm_password']
+        username = request.form.get('username', '').strip()
+        password = request.form.get('password', '')
+        confirm_password = request.form.get('confirm_password', '')
 
-        # validations
         if not username or not password:
             flash("Username and Password are required.")
             return redirect(url_for('signup'))
@@ -35,32 +57,43 @@ def signup():
             flash("Passwords do not match.")
             return redirect(url_for('signup'))
 
-        connection = get_db_connection()
-        cursor = connection.cursor(dictionary=True)
+        connection = None
+        cursor = None
 
-        # check existing username
-        cursor.execute("SELECT * FROM users WHERE username = %s", (username,))
-        existing_user = cursor.fetchone()
+        try:
+            connection = get_db_connection()
+            cursor = connection.cursor(dictionary=True)
 
-        if existing_user:
+            cursor.execute("SELECT * FROM users WHERE username = %s", (username,))
+            existing_user = cursor.fetchone()
+
+            if existing_user:
+                flash("Username already exists. Please choose another.")
+                return redirect(url_for('signup'))
+
             cursor.close()
-            connection.close()
-            flash("Username already exists. Please choose another.")
+            cursor = connection.cursor()
+            cursor.execute(
+                "INSERT INTO users (username, password) VALUES (%s, %s)",
+                (username, password)
+            )
+            connection.commit()
+
+            flash("Signup successful! Please login.")
+            return redirect(url_for('login'))
+
+        except Exception as e:
+            flash(f"Database error: {str(e)}")
             return redirect(url_for('signup'))
 
-        # insert new user
-        cursor.close()
-        cursor = connection.cursor()
-        cursor.execute(
-            "INSERT INTO users (username, password) VALUES (%s, %s)",
-            (username, password)
-        )
-        connection.commit()
-        cursor.close()
-        connection.close()
-
-        flash("Signup successful! Please login.")
-        return redirect(url_for('login'))
+        finally:
+            try:
+                if cursor:
+                    cursor.close()
+                if connection:
+                    connection.close()
+            except:
+                pass
 
     return render_template('signup.html')
 
@@ -69,35 +102,54 @@ def signup():
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        username = request.form['username']
-        password = request.form['password']
+        username = request.form.get('username', '').strip()
+        password = request.form.get('password', '')
 
-        connection = get_db_connection()
-        cursor = connection.cursor(dictionary=True)
-        cursor.execute(
-            'SELECT * FROM users WHERE username = %s AND password = %s',
-            (username, password)
-        )
-        user = cursor.fetchone()
-        cursor.close()
-        connection.close()
+        connection = None
+        cursor = None
 
-        if user:
-            session['logged_in'] = True
-            session['username'] = username
-            return redirect(url_for('welcome'))
-        else:
-            flash('Invalid credentials. Please try again.')
+        try:
+            connection = get_db_connection()
+            cursor = connection.cursor(dictionary=True)
+
+            cursor.execute(
+                "SELECT * FROM users WHERE username = %s AND password = %s",
+                (username, password)
+            )
+            user = cursor.fetchone()
+
+            if user:
+                session['logged_in'] = True
+                session['username'] = username
+                return redirect(url_for('welcome'))
+
+            flash("Invalid credentials. Please try again.")
+            return redirect(url_for('login'))
+
+        except Exception as e:
+            flash(f"Database error: {str(e)}")
+            return redirect(url_for('login'))
+
+        finally:
+            try:
+                if cursor:
+                    cursor.close()
+                if connection:
+                    connection.close()
+            except:
+                pass
 
     return render_template('login.html')
 
 
+# -------------------- LOGOUT --------------------
 @app.route('/logout')
 def logout():
     session.clear()
     return redirect(url_for('login'))
 
 
+# -------------------- WELCOME --------------------
 @app.route('/welcome')
 def welcome():
     if 'logged_in' not in session:
@@ -105,47 +157,83 @@ def welcome():
     return render_template('welcome.html')
 
 
+# -------------------- STUDENTS LIST --------------------
 @app.route('/students')
 def students():
     if 'logged_in' not in session:
         return redirect(url_for('login'))
 
-    connection = get_db_connection()
-    cursor = connection.cursor(dictionary=True)
-    cursor.execute('SELECT * FROM student')
-    students_list = cursor.fetchall()
-    cursor.close()
-    connection.close()
+    connection = None
+    cursor = None
 
-    return render_template('students.html', students=students_list)
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT * FROM student")
+        students_list = cursor.fetchall()
+
+        return render_template('students.html', students=students_list)
+
+    except Exception as e:
+        flash(f"Database error: {str(e)}")
+        return redirect(url_for('welcome'))
+
+    finally:
+        try:
+            if cursor:
+                cursor.close()
+            if connection:
+                connection.close()
+        except:
+            pass
 
 
+# -------------------- SUBMIT STUDENT FORM --------------------
 @app.route('/submit', methods=['POST'])
 def submit():
     if 'logged_in' not in session:
         return redirect(url_for('login'))
 
-    name = request.form['name']
-    marks = request.form['marks']
-    email = request.form['email']
-    phone = request.form['phone']
-    address = request.form['address']
-    dob = request.form['dob']
-    gender = request.form['gender']
-    course = request.form['course']
+    name = request.form.get('name')
+    marks = request.form.get('marks')
+    email = request.form.get('email')
+    phone = request.form.get('phone')
+    address = request.form.get('address')
+    dob = request.form.get('dob')
+    gender = request.form.get('gender')
+    course = request.form.get('course')
 
-    connection = get_db_connection()
-    cursor = connection.cursor()
-    cursor.execute('''
-        INSERT INTO student (name, marks, email, phone, address, dob, gender, course)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-    ''', (name, marks, email, phone, address, dob, gender, course))
-    connection.commit()
-    cursor.close()
-    connection.close()
+    connection = None
+    cursor = None
 
-    return f"Thank you, {name}. Your form has been submitted successfully for the {course} course."
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            INSERT INTO student (name, marks, email, phone, address, dob, gender, course)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """, (name, marks, email, phone, address, dob, gender, course))
+
+        connection.commit()
+        flash("Student submitted successfully!")
+        return redirect(url_for('students'))
+
+    except Exception as e:
+        flash(f"Database error: {str(e)}")
+        return redirect(url_for('students'))
+
+    finally:
+        try:
+            if cursor:
+                cursor.close()
+            if connection:
+                connection.close()
+        except:
+            pass
 
 
-if __name__ == '__main__':
-    app.run(debug=True)
+if __name__ == "__main__":
+    # ✅ local run only (Render uses gunicorn)
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)
